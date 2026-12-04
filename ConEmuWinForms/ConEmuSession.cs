@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -32,8 +33,9 @@ namespace ConEmu.WinForms
 	{
 		/// <summary>
 		/// A service option. Whether to load the ConEmu helper DLL in-process to communicate with ConEmu (<c>True</c>, new mode), or start a new helper process to send each command (<c>False</c>, legacy mode).
+		/// ConEmu ships x86 and x64 DLLs only, which other processes (e.g. ARM64) cannot load, so these use the helper process; it runs under emulation.
 		/// </summary>
-		private static readonly bool IsExecutingGuiMacrosInProcess = true;
+		private static readonly bool IsExecutingGuiMacrosInProcess = RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64;
 
 		/// <summary>
 		/// Non-NULL if we've requested ANSI log from ConEmu and are listening to it.
@@ -135,7 +137,7 @@ namespace ConEmu.WinForms
 			_process = Init_StartConEmu(startinfo, cmdl);
 
 			// GuiMacro executor
-			_guiMacroExecutor = new GuiMacroExecutor(startinfo.ConEmuConsoleServerExecutablePath);
+			_guiMacroExecutor = new GuiMacroExecutor(IsExecutingGuiMacrosInProcess ? startinfo.ConEmuConsoleServerExecutablePath : null);
 			_lifetime.Add(() => ((IDisposable)_guiMacroExecutor).Dispose());
 
 			// Monitor payload process
