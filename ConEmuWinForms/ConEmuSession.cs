@@ -32,10 +32,15 @@ namespace ConEmu.WinForms
 	public class ConEmuSession
 	{
 		/// <summary>
-		/// A service option. Whether to load the ConEmu helper DLL in-process to communicate with ConEmu (<c>True</c>, new mode), or start a new helper process to send each command (<c>False</c>, legacy mode).
-		/// ConEmu ships x86 and x64 DLLs only, which other processes (e.g. ARM64) cannot load, so these use the helper process; it runs under emulation.
+		/// Whether the DLLs shipped with ConEmu can be loaded into this process. They are x86 and x64 only. If this process cannot load them (e.g. ARM64), then native processes running in the console cannot either.
 		/// </summary>
-		private static readonly bool IsExecutingGuiMacrosInProcess = RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64;
+		private static readonly bool CanLoadConEmuDlls = RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64;
+
+		/// <summary>
+		/// A service option. Whether to load the ConEmu helper DLL in-process to communicate with ConEmu (<c>True</c>, new mode), or start a new helper process to send each command (<c>False</c>, legacy mode).
+		/// Processes which cannot load the DLL use the helper process; it runs under emulation.
+		/// </summary>
+		private static readonly bool IsExecutingGuiMacrosInProcess = CanLoadConEmuDlls;
 
 		/// <summary>
 		/// Non-NULL if we've requested ANSI log from ConEmu and are listening to it.
@@ -572,6 +577,16 @@ namespace ConEmu.WinForms
 				xmlElem.SetAttribute("data", 0.ToString());
 			}
 
+			// ConEmu shows an error message for each console process it fails to inject its hooks DLL into, and that process stays suspended until the message is confirmed
+			if (!CanLoadConEmuDlls)
+			{
+				string keyname = "UseInjects";
+				var xmlElem = ((XmlElement)(xmlSettings.SelectSingleNode($"value[@name='{keyname}']") ?? xmlSettings.AppendChild(xmldoc.CreateElement("value"))));
+				xmlElem.SetAttribute(ConEmuConstants.XmlAttrName, keyname);
+				xmlElem.SetAttribute("type", "hex");
+				xmlElem.SetAttribute("data", 0.ToString());
+			}
+
 			// Environment variables
 			if ((startinfo.EnumEnv().Any()) || (startinfo.IsEchoingConsoleCommandLine) || (startinfo.GreetingText.Length > 0))
 			{
@@ -677,6 +692,14 @@ namespace ConEmu.WinForms
 		/// </summary>
 		private async Task<int?> Init_PayloadProcessMonitoring_WaitForExitCodeAsync()
 		{
+			// ConEmu is usually ready within the fast retries. Slow down afterwards, because each retry might start a helper process.
+			const int fastRetryCount = 20;
+			const int fastRetryDelayMs = 10;
+			const int maxRetryDelayMs = 1000;
+
+			int retryCount = 0;
+			int retryDelayMs = fastRetryDelayMs;
+
 			for (; ; )
 			{
 				// Might have been terminated on the main thread
@@ -699,8 +722,14 @@ namespace ConEmu.WinForms
 					// If conemu exits too in this time, then it will republish payload exit code as its own exit code, and implementation will use it
 					if (rootinfo.Pid.HasValue)
 					{
-						await WinApi.Helpers.WaitForProcessExitAsync(rootinfo.Pid.Value);
-						continue; // Do not wait before retrying
+						if (await WinApi.Helpers.WaitForProcessExitAsync(rootinfo.Pid.Value))
+						{
+							retryCount = 0;
+							retryDelayMs = fastRetryDelayMs;
+							continue; // Do not wait before retrying
+						}
+
+						// The process could not be opened for waiting, e.g. because it runs elevated, so have to poll
 					}
 				}
 				catch (Exception)
@@ -709,7 +738,10 @@ namespace ConEmu.WinForms
 				}
 
 				// Await before retrying once more
-				await Task.Delay(TimeSpan.FromMilliseconds(10));
+				await Task.Delay(TimeSpan.FromMilliseconds(retryDelayMs));
+
+				if (++retryCount >= fastRetryCount)
+					retryDelayMs = Math.Min(retryDelayMs * 2, maxRetryDelayMs);
 			}
 		}
 

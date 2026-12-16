@@ -91,9 +91,9 @@ namespace ConEmu.WinForms
 			if(sConEmuConsoleExtenderExecutablePath == null)
 				throw new ArgumentNullException(nameof(sConEmuConsoleExtenderExecutablePath));
 
-			// conemuc.exe -silent -guimacro:1234 print("\e","git"," --version","\n")
+			// conemuc.exe -guimacro:1234 print("\e","git"," --version","\n")
+			// NOTE: must not add the “-silent” switch, because it suppresses the macro result, which is read from the redirected output
 			var cmdl = new CommandLineBuilder();
-			cmdl.AppendSwitch("-silent");
 			cmdl.AppendSwitchIfNotNull("-GuiMacro:", nConEmuPid.ToString());
 			cmdl.AppendSwitch(macrotext /* appends the text unquoted for cmdline */);
 
@@ -106,9 +106,8 @@ namespace ConEmu.WinForms
 			{
 				Task<GuiMacroResult> taskStart = Task.Run(() =>
 				{
-					var processExtender = new Process() {StartInfo = new ProcessStartInfo(sConEmuConsoleExtenderExecutablePath, cmdl.ToString()) {WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false}};
+					using var processExtender = new Process() {StartInfo = new ProcessStartInfo(sConEmuConsoleExtenderExecutablePath, cmdl.ToString()) {WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false}};
 
-					processExtender.EnableRaisingEvents = true;
 					var sbResult = new StringBuilder();
 					DataReceivedEventHandler FOnData = (sender, args) =>
 					{
@@ -118,21 +117,16 @@ namespace ConEmu.WinForms
 					processExtender.OutputDataReceived += FOnData;
 					processExtender.ErrorDataReceived += FOnData;
 
-					var taskresult = new TaskCompletionSource<GuiMacroResult>();
-					processExtender.Exited += delegate
-					{
-						GuiMacroResult result;
-						lock(sbResult)
-							result = new GuiMacroResult() {IsSuccessful = processExtender.ExitCode == 0, Response = sbResult.ToString()};
-						taskresult.SetResult(result);
-					};
-
 					processExtender.Start();
 
 					processExtender.BeginOutputReadLine();
 					processExtender.BeginErrorReadLine();
 
-					return taskresult.Task;
+					// Unlike the Exited event, this also waits until all of the redirected output has been received
+					processExtender.WaitForExit();
+
+					lock(sbResult)
+						return new GuiMacroResult() {IsSuccessful = processExtender.ExitCode == 0, Response = sbResult.ToString()};
 				});
 
 				return taskStart;
